@@ -59,6 +59,11 @@ type model struct {
 	// Extension currently under the table cursor. Preserved across
 	// rebuilds so the viewport doesn't jump back to the top.
 	lastExt string
+
+	// Index of the first visible entry in the left (directory) pane.
+	// Managed manually so scrolling back up keeps the cursor inside the
+	// window instead of re-centering it at the bottom edge.
+	leftOffset int
 }
 
 func newModel() model {
@@ -106,7 +111,38 @@ func (m *model) refreshKeepExt(wantExt string) {
 	if m.cursor >= len(m.entries) {
 		m.cursor = 0
 	}
+	// Entering a folder (or refreshing) starts the left window at the
+	// top, then syncs so the cursor is visible.
+	m.leftOffset = 0
+	m.syncLeftWindow()
 	m.rebuildTable(wantExt)
+}
+
+// syncLeftWindow adjusts m.leftOffset so that m.cursor stays inside
+// [leftOffset, leftOffset+leftVisible). The window only scrolls when the
+// cursor actually crosses a boundary; moving within the window leaves the
+// offset alone.
+func (m *model) syncLeftWindow() {
+	if len(m.entries) == 0 {
+		m.leftOffset = 0
+		return
+	}
+	if m.cursor < m.leftOffset {
+		m.leftOffset = m.cursor
+	}
+	if m.cursor >= m.leftOffset+leftVisible {
+		m.leftOffset = m.cursor - leftVisible + 1
+	}
+	maxOffset := len(m.entries) - leftVisible
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if m.leftOffset < 0 {
+		m.leftOffset = 0
+	}
+	if m.leftOffset > maxOffset {
+		m.leftOffset = maxOffset
+	}
 }
 
 // rebuildTable rebuilds the extension table from the filesystem under m.cwd,
@@ -193,7 +229,6 @@ func (m *model) toggleRow() {
 	if m.selected[ext] {
 		mark = "[x]"
 	}
-	// Copy the rows slice so we don't mutate Bubbles' internal slice.
 	newRows := make([]table.Row, len(rows))
 	copy(newRows, rows)
 	newRows[cur] = table.Row{mark, ext}
@@ -240,17 +275,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "up", "k":
 				if m.cursor > 0 {
 					m.cursor--
+					m.syncLeftWindow()
 				}
 			case "down", "j":
 				if m.cursor < len(m.entries)-1 {
 					m.cursor++
+					m.syncLeftWindow()
 				}
 			case "enter":
 				e := m.entries[m.cursor]
 				if e.IsDir() {
-					// Remember the focused extension so the table keeps
-					// its cursor in the same place after entering the
-					// folder.
 					prevExt := m.lastExt
 					if e.Name() == ".." {
 						m.cwd = filepath.Dir(m.cwd)
@@ -296,10 +330,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case scanFinishedMsg:
-		// Keep m.scanning = true so the spinner keeps rendering.
 		m.done = true
 		m.err = msg.err
-		m.showAnim = false // success/error icon not yet
+		m.showAnim = false
 		if msg.err != nil {
 			m.status = "Scan failed"
 		} else {
@@ -344,7 +377,6 @@ func (m *model) syncLastExt() {
 
 // progressBar renders a small vertical progress indicator for the
 // extension table, showing where the cursor sits within the full list.
-// The returned string has exactly `height` lines.
 func (m model) progressBar(height int) string {
 	total := len(m.table.Rows())
 	cur := m.table.Cursor()
@@ -358,7 +390,6 @@ func (m model) progressBar(height int) string {
 	if height < 1 {
 		height = 1
 	}
-	// Map cursor index -> thumb position in [0, height-1].
 	pos := 0
 	if total > 1 {
 		pos = cur * (height - 1) / (total - 1)
@@ -382,12 +413,10 @@ func (m model) View() string {
 	var left strings.Builder
 	left.WriteString("CWD: " + m.cwd + "\n\n")
 
-	// Render a window of entries around the cursor so the cursor is
-	// always visible, regardless of how far down we've scrolled.
-	start := 0
-	if m.cursor >= leftVisible {
-		start = m.cursor - leftVisible + 1
-	}
+	// Render the visible window of entries using m.leftOffset. The window
+	// only scrolls when the cursor crosses a boundary (see syncLeftWindow),
+	// so moving up/down inside the window doesn't shift the list.
+	start := m.leftOffset
 	end := start + leftVisible
 	if end > len(m.entries) {
 		end = len(m.entries)
@@ -408,8 +437,6 @@ func (m model) View() string {
 		left.WriteString("...\n")
 	}
 
-	// Right pane: table + vertical progress bar side-by-side.
-	// The bar is tableHeight lines tall to match the table's visible rows.
 	bar := m.progressBar(tableHeight)
 	tableWithBar := lipgloss.JoinHorizontal(
 		lipgloss.Top,
@@ -418,7 +445,6 @@ func (m model) View() string {
 		bar,
 	)
 
-	// Header line shows cursor position within the full extension list.
 	total := len(m.table.Rows())
 	cur := m.table.Cursor()
 	pos := "0/0"
@@ -534,8 +560,6 @@ func writeOutputs(root string, files map[string]string, outDir string) error {
 	return os.WriteFile(filepath.Join(outDir, "tree.txt"), []byte(tree.String()), 0644)
 }
 
-// isLikelyBinary returns true if the file's first 512 bytes contain a NUL byte,
-// the same heuristic git uses to detect binary files.
 func isLikelyBinary(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
