@@ -111,8 +111,11 @@ func (m *model) refreshKeepExt(wantExt string) {
 
 // rebuildTable rebuilds the extension table from the filesystem under m.cwd,
 // marking extensions in m.selected as checked. The cursor is placed on the
-// row whose extension matches wantExt, and the table's viewport is scrolled
-// so that row is visible.
+// row whose extension matches wantExt.
+//
+// This is only called when the *set* of extensions changes (folder change,
+// scan completion). Toggling a checkbox uses toggleRow instead so the list
+// is never rebuilt and the viewport never moves.
 func (m *model) rebuildTable(wantExt string) {
 	extSet := map[string]bool{}
 	_ = filepath.WalkDir(m.cwd, func(p string, d os.DirEntry, err error) error {
@@ -158,20 +161,44 @@ func (m *model) rebuildTable(wantExt string) {
 		table.WithFocused(m.focus == focusRight),
 		table.WithHeight(tableHeight),
 	)
-	// SetCursor sets the cursor but does NOT scroll the viewport — Bubbles
-	// only syncs the viewport inside MoveUp/MoveDown. After a rebuild the
-	// viewport is back at offset 0, so the cursor row appears off-screen
-	// until the next keypress. Calling MoveDown(0) forces updateViewport()
-	// right now without moving the cursor, so the cursor row is visible
-	// immediately after a toggle.
 	t.SetCursor(cursor)
-	t.MoveDown(0)
 	m.table = t
 	if len(exts) > 0 {
 		m.lastExt = exts[cursor]
 	} else {
 		m.lastExt = ""
 	}
+}
+
+// toggleRow flips the checkbox mark on the row at the table's current
+// cursor position, in place, without rebuilding the table. Because the
+// table is not rebuilt and the cursor does not change, the viewport
+// offset is untouched and the list does not move.
+func (m *model) toggleRow() {
+	rows := m.table.Rows()
+	if len(rows) == 0 {
+		return
+	}
+	cur := m.table.Cursor()
+	if cur < 0 || cur >= len(rows) {
+		return
+	}
+	row := rows[cur]
+	if len(row) < 2 {
+		return
+	}
+	ext := row[1]
+	m.selected[ext] = !m.selected[ext]
+	mark := "[ ]"
+	if m.selected[ext] {
+		mark = "[x]"
+	}
+	// Copy the rows slice so we don't mutate Bubbles' internal slice.
+	newRows := make([]table.Row, len(rows))
+	copy(newRows, rows)
+	newRows[cur] = table.Row{mark, ext}
+	m.table.SetRows(newRows)
+	m.lastExt = ext
 }
 
 type upEntry struct{}
@@ -253,16 +280,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.table.MoveDown(1)
 				m.syncLastExt()
 			case " ":
-				row := m.table.SelectedRow()
-				if len(row) == 2 {
-					ext := row[1]
-					m.selected[ext] = !m.selected[ext]
-					// Rebuild the table but keep the cursor on this
-					// extension. rebuildTable calls MoveDown(0) after
-					// SetCursor so the viewport scrolls to the cursor
-					// immediately — the list does not move on toggle.
-					m.refreshKeepExt(ext)
-				}
+				// Toggle in place: no rebuild, no viewport scroll.
+				m.toggleRow()
 			case "s":
 				if len(m.selected) == 0 {
 					m.status = "No extensions selected"
