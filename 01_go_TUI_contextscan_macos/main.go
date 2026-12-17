@@ -16,6 +16,12 @@ import (
 
 const startDir = "/Users/edwinr/Documents/Projects/Prgraming_01/01_testrepos"
 
+// Visible rows in the extension table.
+const tableHeight = 12
+
+// Visible rows in the directory pane.
+const leftVisible = 14
+
 // ---------- messages ----------
 type scanFinishedMsg struct {
 	files map[string]string
@@ -49,6 +55,10 @@ type model struct {
 	showAnim  bool
 	blinkAlt  bool
 	blinkDone bool
+
+	// Extension currently under the table cursor. Preserved across
+	// rebuilds so the viewport doesn't jump back to the top.
+	lastExt string
 }
 
 func newModel() model {
@@ -72,8 +82,15 @@ func newModel() model {
 	return m
 }
 
-// refresh reloads entries and rebuilds the extension table
+// refresh reloads entries and rebuilds the extension table, keeping the
+// cursor on the last focused extension (if it still exists).
 func (m *model) refresh() {
+	m.refreshKeepExt(m.lastExt)
+}
+
+// refreshKeepExt reloads entries and rebuilds the extension table, placing
+// the cursor on wantExt if it exists in the new list.
+func (m *model) refreshKeepExt(wantExt string) {
 	entries, err := os.ReadDir(m.cwd)
 	if err != nil {
 		m.status = "read error: " + err.Error()
@@ -89,7 +106,14 @@ func (m *model) refresh() {
 	if m.cursor >= len(m.entries) {
 		m.cursor = 0
 	}
+	m.rebuildTable(wantExt)
+}
 
+// rebuildTable rebuilds the extension table from the filesystem under m.cwd,
+// marking extensions in m.selected as checked. The cursor is placed on the
+// row whose extension matches wantExt, and the table's viewport is scrolled
+// so that row is visible (SetCursor does this automatically).
+func (m *model) rebuildTable(wantExt string) {
 	extSet := map[string]bool{}
 	_ = filepath.WalkDir(m.cwd, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -106,19 +130,23 @@ func (m *model) refresh() {
 		}
 		return nil
 	})
-	var exts []string
+	exts := make([]string, 0, len(extSet))
 	for e := range extSet {
 		exts = append(exts, e)
 	}
 	sort.Strings(exts)
 
 	rows := make([]table.Row, 0, len(exts))
-	for _, e := range exts {
+	cursor := 0
+	for i, e := range exts {
 		mark := "[ ]"
 		if m.selected[e] {
 			mark = "[x]"
 		}
 		rows = append(rows, table.Row{mark, e})
+		if wantExt != "" && e == wantExt {
+			cursor = i
+		}
 	}
 	cols := []table.Column{
 		{Title: "Inc", Width: 4},
@@ -127,10 +155,19 @@ func (m *model) refresh() {
 	t := table.New(
 		table.WithColumns(cols),
 		table.WithRows(rows),
-		table.WithFocused(false),
-		table.WithHeight(12),
+		table.WithFocused(m.focus == focusRight),
+		table.WithHeight(tableHeight),
 	)
+	// SetCursor also scrolls the table's viewport to keep the cursor row
+	// visible — this prevents the list from "jumping back to the top"
+	// after a rebuild.
+	t.SetCursor(cursor)
 	m.table = t
+	if len(exts) > 0 {
+		m.lastExt = exts[cursor]
+	} else {
+		m.lastExt = ""
+	}
 }
 
 type upEntry struct{}
@@ -180,13 +217,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				e := m.entries[m.cursor]
 				if e.IsDir() {
+					// Remember the focused extension so the table keeps
+					// its cursor in the same place after entering the
+					// folder.
+					prevExt := m.lastExt
 					if e.Name() == ".." {
 						m.cwd = filepath.Dir(m.cwd)
 					} else {
 						m.cwd = filepath.Join(m.cwd, e.Name())
 					}
 					m.cursor = 0
-					m.refresh()
+					m.refreshKeepExt(prevExt)
 				}
 			case "s":
 				if len(m.selected) == 0 {
@@ -203,16 +244,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch k {
 			case "up", "k":
 				m.table.MoveUp(1)
+				m.syncLastExt()
 			case "down", "j":
 				m.table.MoveDown(1)
+				m.syncLastExt()
 			case " ":
 				row := m.table.SelectedRow()
 				if len(row) == 2 {
 					ext := row[1]
 					m.selected[ext] = !m.selected[ext]
-					saved := m.table.Cursor()
-					m.refresh()
-					m.table.SetCursor(saved)
+					// Rebuild the table but keep the cursor on this
+					// extension. SetCursor inside rebuildTable will
+					// scroll the viewport to keep it visible.
+					m.refreshKeepExt(ext)
 				}
 			case "s":
 				if len(m.selected) == 0 {
@@ -265,14 +309,67 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// syncLastExt updates m.lastExt to match whatever the table cursor is
+// currently on, so the next rebuild keeps the same extension focused.
+func (m *model) syncLastExt() {
+	row := m.table.SelectedRow()
+	if len(row) == 2 {
+		m.lastExt = row[1]
+	}
+}
+
+// progressBar renders a small vertical progress indicator for the
+// extension table, showing where the cursor sits within the full list.
+// The returned string has exactly `height` lines.
+func (m model) progressBar(height int) string {
+	total := len(m.table.Rows())
+	cur := m.table.Cursor()
+	if total == 0 {
+		lines := make([]string, height)
+		for i := range lines {
+			lines[i] = "│"
+		}
+		return strings.Join(lines, "\n")
+	}
+	if height < 1 {
+		height = 1
+	}
+	// Map cursor index -> thumb position in [0, height-1].
+	pos := 0
+	if total > 1 {
+		pos = cur * (height - 1) / (total - 1)
+	}
+	lines := make([]string, height)
+	for i := 0; i < height; i++ {
+		if i == pos {
+			lines[i] = "█"
+		} else {
+			lines[i] = "│"
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m model) View() string {
 	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205")).Render("Project Scanner")
 	leftStyle := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(50).Height(16)
-	rightStyle := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(30).Height(16)
+	rightStyle := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(34).Height(16)
 
 	var left strings.Builder
 	left.WriteString("CWD: " + m.cwd + "\n\n")
-	for i, e := range m.entries {
+
+	// Render a window of entries around the cursor so the cursor is
+	// always visible, regardless of how far down we've scrolled.
+	start := 0
+	if m.cursor >= leftVisible {
+		start = m.cursor - leftVisible + 1
+	}
+	end := start + leftVisible
+	if end > len(m.entries) {
+		end = len(m.entries)
+	}
+	for i := start; i < end; i++ {
+		e := m.entries[i]
 		marker := "  "
 		if i == m.cursor {
 			marker = "> "
@@ -282,19 +379,36 @@ func (m model) View() string {
 			name += "/"
 		}
 		left.WriteString(marker + name + "\n")
-		if i > 30 {
-			left.WriteString("...\n")
-			break
-		}
 	}
-	right := "Extensions\n\n" + m.table.View()
+	if end < len(m.entries) {
+		left.WriteString("...\n")
+	}
+
+	// Right pane: table + vertical progress bar side-by-side.
+	// The bar is tableHeight lines tall to match the table's visible rows.
+	bar := m.progressBar(tableHeight)
+	tableWithBar := lipgloss.JoinHorizontal(
+		lipgloss.Top,
+		m.table.View(),
+		"  ",
+		bar,
+	)
+
+	// Header line shows cursor position within the full extension list.
+	total := len(m.table.Rows())
+	cur := m.table.Cursor()
+	pos := "0/0"
+	if total > 0 {
+		pos = fmt.Sprintf("%d/%d", cur+1, total)
+	}
+	right := "Extensions  " + pos + "\n\n" + tableWithBar
 
 	l := leftStyle.Render(left.String())
 	r := rightStyle.Render(right)
 	if m.focus == focusLeft {
 		l = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(50).Height(16).Render(left.String())
 	} else {
-		r = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(30).Height(16).Render(right)
+		r = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(34).Height(16).Render(right)
 	}
 
 	var footer string
