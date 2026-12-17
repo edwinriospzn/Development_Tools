@@ -112,7 +112,7 @@ func (m *model) refreshKeepExt(wantExt string) {
 // rebuildTable rebuilds the extension table from the filesystem under m.cwd,
 // marking extensions in m.selected as checked. The cursor is placed on the
 // row whose extension matches wantExt, and the table's viewport is scrolled
-// so that row is visible (SetCursor does this automatically).
+// so that row is visible.
 func (m *model) rebuildTable(wantExt string) {
 	extSet := map[string]bool{}
 	_ = filepath.WalkDir(m.cwd, func(p string, d os.DirEntry, err error) error {
@@ -158,10 +158,14 @@ func (m *model) rebuildTable(wantExt string) {
 		table.WithFocused(m.focus == focusRight),
 		table.WithHeight(tableHeight),
 	)
-	// SetCursor also scrolls the table's viewport to keep the cursor row
-	// visible — this prevents the list from "jumping back to the top"
-	// after a rebuild.
+	// SetCursor sets the cursor but does NOT scroll the viewport — Bubbles
+	// only syncs the viewport inside MoveUp/MoveDown. After a rebuild the
+	// viewport is back at offset 0, so the cursor row appears off-screen
+	// until the next keypress. Calling MoveDown(0) forces updateViewport()
+	// right now without moving the cursor, so the cursor row is visible
+	// immediately after a toggle.
 	t.SetCursor(cursor)
+	t.MoveDown(0)
 	m.table = t
 	if len(exts) > 0 {
 		m.lastExt = exts[cursor]
@@ -254,8 +258,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					ext := row[1]
 					m.selected[ext] = !m.selected[ext]
 					// Rebuild the table but keep the cursor on this
-					// extension. SetCursor inside rebuildTable will
-					// scroll the viewport to keep it visible.
+					// extension. rebuildTable calls MoveDown(0) after
+					// SetCursor so the viewport scrolls to the cursor
+					// immediately — the list does not move on toggle.
 					m.refreshKeepExt(ext)
 				}
 			case "s":
