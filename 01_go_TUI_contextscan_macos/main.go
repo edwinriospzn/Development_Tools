@@ -101,7 +101,7 @@ func newModel() model {
 		selected: map[string]bool{},
 		outDir:   outDir,
 		status:   "",
-		help:     "1=prog  2=data  3=other  Tab=pane  Space=toggle  Enter=dir  s=scan  q=quit",
+		help:     "1/2/3=grp  Tab=pane  Space=toggle  Home/End=top/bot  Enter=dir  s=scan  q=quit",
 		spinner:  s,
 	}
 	m.refresh()
@@ -154,6 +154,24 @@ func (m *model) syncLeftWindow() {
 	if m.leftOffset > maxOffset {
 		m.leftOffset = maxOffset
 	}
+}
+
+// jumpLeftTop moves the left cursor to the first entry (..) and scrolls
+// the window to the top.
+func (m *model) jumpLeftTop() {
+	m.cursor = 0
+	m.leftOffset = 0
+	m.syncLeftWindow()
+}
+
+// jumpLeftBottom moves the left cursor to the last entry and scrolls the
+// window to the bottom.
+func (m *model) jumpLeftBottom() {
+	if len(m.entries) == 0 {
+		return
+	}
+	m.cursor = len(m.entries) - 1
+	m.syncLeftWindow()
 }
 
 func (m *model) collectExts() []string {
@@ -381,11 +399,8 @@ func (m *model) toggleGroup(groupName string) {
 }
 
 // moveTableCursor moves the cursor by ±1 while skipping header rows.
-// When moving up and landing on the first extension of a group, it
-// performs a two-step nudge (cursor → header → back to extension) so the
-// table's viewport is scrolled to show the header at the top. That way,
-// after scrolling far down, coming back up always brings the group header
-// into view.
+// When moving up and landing on the first extension of a group, it does
+// a two-step nudge so the viewport scrolls to show the header above.
 func (m *model) moveTableCursor(delta int) {
 	cur := m.table.Cursor()
 	total := len(m.table.Rows())
@@ -395,13 +410,8 @@ func (m *model) moveTableCursor(delta int) {
 	next := cur + delta
 	for next >= 0 && next < total {
 		if m.rowsMeta[next].kind == rowExt {
-			// Moving up and about to cross a header boundary:
-			// land on the extension above, but first nudge to the header
-			// so the viewport scrolls to show it.
 			if delta < 0 && next-1 >= 0 && m.rowsMeta[next-1].kind == rowHeader {
-				// Move cursor to header row.
 				m.table.MoveUp(cur - (next - 1))
-				// Move back to the extension row.
 				m.table.MoveDown(1)
 				m.lastExt = m.rowsMeta[next].ext
 				return
@@ -416,6 +426,58 @@ func (m *model) moveTableCursor(delta int) {
 		}
 		next += delta
 	}
+}
+
+// jumpTableTop moves the cursor to the first extension row (skipping the
+// group header) and nudges the viewport so the "Programming" header is
+// visible at the top.
+func (m *model) jumpTableTop() {
+	first := -1
+	for i, meta := range m.rowsMeta {
+		if meta.kind == rowExt {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return
+	}
+	cur := m.table.Cursor()
+	if first-1 >= 0 && m.rowsMeta[first-1].kind == rowHeader {
+		// Land on the header first so the viewport scrolls to show it,
+		// then step back to the first extension.
+		m.table.MoveUp(cur - (first - 1))
+		m.table.MoveDown(1)
+	} else {
+		if first < cur {
+			m.table.MoveUp(cur - first)
+		} else if first > cur {
+			m.table.MoveDown(first - cur)
+		}
+	}
+	m.lastExt = m.rowsMeta[first].ext
+}
+
+// jumpTableBottom moves the cursor to the last extension row and scrolls
+// the viewport to show it.
+func (m *model) jumpTableBottom() {
+	last := -1
+	for i := len(m.rowsMeta) - 1; i >= 0; i-- {
+		if m.rowsMeta[i].kind == rowExt {
+			last = i
+			break
+		}
+	}
+	if last < 0 {
+		return
+	}
+	cur := m.table.Cursor()
+	if last > cur {
+		m.table.MoveDown(last - cur)
+	} else if last < cur {
+		m.table.MoveUp(cur - last)
+	}
+	m.lastExt = m.rowsMeta[last].ext
 }
 
 type upEntry struct{}
@@ -477,6 +539,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.cursor++
 					m.syncLeftWindow()
 				}
+			case "home":
+				m.jumpLeftTop()
+			case "end":
+				m.jumpLeftBottom()
 			case "enter":
 				e := m.entries[m.cursor]
 				if e.IsDir() {
@@ -506,6 +572,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.moveTableCursor(-1)
 			case "down", "j":
 				m.moveTableCursor(1)
+			case "home":
+				m.jumpTableTop()
+			case "end":
+				m.jumpTableBottom()
 			case " ":
 				m.toggleRow()
 			case "s":
