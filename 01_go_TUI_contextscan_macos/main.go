@@ -22,6 +22,41 @@ const tableHeight = 12
 // Visible rows in the directory pane.
 const leftVisible = 14
 
+// ---------- quick-pick groups ----------
+
+// Group 1: programming languages, configs, and settings files.
+var groupProgramming = []string{
+	".go", ".py", ".js", ".ts", ".jsx", ".tsx",
+	".java", ".c", ".h", ".cpp", ".hpp", ".rs",
+	".rb", ".php", ".sh", ".bash", ".zsh",
+	".yaml", ".yml", ".toml", ".json",
+	".md", ".gitignore", ".env",
+	".dockerfile", ".makefile", ".ini", ".cfg",
+	".sql",
+}
+
+// Group 2: data files.
+var groupData = []string{
+	".csv", ".tsv", ".parquet", ".db", ".sqlite",
+	".log", ".dat", ".bin", ".xlsx", ".xls",
+	".txt", ".xml",
+}
+
+// ---------- row metadata ----------
+
+type rowKind int
+
+const (
+	rowExt rowKind = iota
+	rowHeader
+)
+
+type rowMeta struct {
+	kind  rowKind
+	ext   string
+	group string
+}
+
 // ---------- messages ----------
 type scanFinishedMsg struct {
 	files map[string]string
@@ -42,7 +77,7 @@ type model struct {
 	cwd       string
 	entries   []os.DirEntry
 	cursor    int
-	selected  map[string]bool // extension -> checked
+	selected  map[string]bool
 	focus     focus
 	table     table.Model
 	spinner   spinner.Model
@@ -56,14 +91,11 @@ type model struct {
 	blinkAlt  bool
 	blinkDone bool
 
-	// Extension currently under the table cursor. Preserved across
-	// rebuilds so the viewport doesn't jump back to the top.
-	lastExt string
-
-	// Index of the first visible entry in the left (directory) pane.
-	// Managed manually so scrolling back up keeps the cursor inside the
-	// window instead of re-centering it at the bottom edge.
+	lastExt    string
 	leftOffset int
+	allExts    []string
+	rowsMeta   []rowMeta
+	realTotal  int
 }
 
 func newModel() model {
@@ -80,21 +112,17 @@ func newModel() model {
 		selected: map[string]bool{},
 		outDir:   outDir,
 		status:   "",
-		help:     "Enter=folder  Tab=switch pane  Space=toggle ext  s=scan  q=quit",
+		help:     "1=prog  2=data  3=other  Tab=pane  Space=toggle  Enter=dir  s=scan  q=quit",
 		spinner:  s,
 	}
 	m.refresh()
 	return m
 }
 
-// refresh reloads entries and rebuilds the extension table, keeping the
-// cursor on the last focused extension (if it still exists).
 func (m *model) refresh() {
 	m.refreshKeepExt(m.lastExt)
 }
 
-// refreshKeepExt reloads entries and rebuilds the extension table, placing
-// the cursor on wantExt if it exists in the new list.
 func (m *model) refreshKeepExt(wantExt string) {
 	entries, err := os.ReadDir(m.cwd)
 	if err != nil {
@@ -111,17 +139,11 @@ func (m *model) refreshKeepExt(wantExt string) {
 	if m.cursor >= len(m.entries) {
 		m.cursor = 0
 	}
-	// Entering a folder (or refreshing) starts the left window at the
-	// top, then syncs so the cursor is visible.
 	m.leftOffset = 0
 	m.syncLeftWindow()
 	m.rebuildTable(wantExt)
 }
 
-// syncLeftWindow adjusts m.leftOffset so that m.cursor stays inside
-// [leftOffset, leftOffset+leftVisible). The window only scrolls when the
-// cursor actually crosses a boundary; moving within the window leaves the
-// offset alone.
 func (m *model) syncLeftWindow() {
 	if len(m.entries) == 0 {
 		m.leftOffset = 0
@@ -145,14 +167,7 @@ func (m *model) syncLeftWindow() {
 	}
 }
 
-// rebuildTable rebuilds the extension table from the filesystem under m.cwd,
-// marking extensions in m.selected as checked. The cursor is placed on the
-// row whose extension matches wantExt.
-//
-// This is only called when the *set* of extensions changes (folder change,
-// scan completion). Toggling a checkbox uses toggleRow instead so the list
-// is never rebuilt and the viewport never moves.
-func (m *model) rebuildTable(wantExt string) {
+func (m *model) collectExts() []string {
 	extSet := map[string]bool{}
 	_ = filepath.WalkDir(m.cwd, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -174,22 +189,120 @@ func (m *model) rebuildTable(wantExt string) {
 		exts = append(exts, e)
 	}
 	sort.Strings(exts)
+	return exts
+}
 
-	rows := make([]table.Row, 0, len(exts))
-	cursor := 0
-	for i, e := range exts {
-		mark := "[ ]"
-		if m.selected[e] {
-			mark = "[x]"
+func groupExts(groupName string, all []string) []string {
+	switch groupName {
+	case "prog":
+		set := map[string]bool{}
+		for _, e := range groupProgramming {
+			set[e] = true
 		}
-		rows = append(rows, table.Row{mark, e})
-		if wantExt != "" && e == wantExt {
-			cursor = i
+		out := []string{}
+		for _, e := range all {
+			if set[e] {
+				out = append(out, e)
+			}
+		}
+		return out
+	case "data":
+		set := map[string]bool{}
+		for _, e := range groupData {
+			set[e] = true
+		}
+		out := []string{}
+		for _, e := range all {
+			if set[e] {
+				out = append(out, e)
+			}
+		}
+		return out
+	case "other":
+		known := map[string]bool{}
+		for _, e := range groupProgramming {
+			known[e] = true
+		}
+		for _, e := range groupData {
+			known[e] = true
+		}
+		out := []string{}
+		for _, e := range all {
+			if !known[e] {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func groupStatus(groupName string, all []string, selected map[string]bool) (int, int) {
+	list := groupExts(groupName, all)
+	checked := 0
+	for _, e := range list {
+		if selected[e] {
+			checked++
 		}
 	}
+	return len(list), checked
+}
+
+func (m *model) rebuildTable(wantExt string) {
+	exts := m.collectExts()
+	m.allExts = exts
+
+	rows := make([]table.Row, 0, len(exts)+3)
+	metas := make([]rowMeta, 0, len(exts)+3)
+
+	type groupDef struct {
+		key   string
+		label string
+	}
+	groups := []groupDef{
+		{"prog", "─── Programming ───"},
+		{"data", "─── Data ───"},
+		{"other", "─── Other ───"},
+	}
+
+	cursor := 0
+	cursorSet := false
+	realTotal := 0
+
+	for _, g := range groups {
+		list := groupExts(g.key, exts)
+		if len(list) == 0 {
+			continue
+		}
+		rows = append(rows, table.Row{"", g.label})
+		metas = append(metas, rowMeta{kind: rowHeader, group: g.key})
+		for _, e := range list {
+			mark := "[ ]"
+			if m.selected[e] {
+				mark = "[x]"
+			}
+			rows = append(rows, table.Row{mark, e})
+			metas = append(metas, rowMeta{kind: rowExt, ext: e, group: g.key})
+			if !cursorSet && wantExt != "" && e == wantExt {
+				cursor = len(rows) - 1
+				cursorSet = true
+			}
+			realTotal++
+		}
+	}
+
+	if !cursorSet {
+		for i, meta := range metas {
+			if meta.kind == rowExt {
+				cursor = i
+				break
+			}
+		}
+	}
+
 	cols := []table.Column{
 		{Title: "Inc", Width: 4},
-		{Title: "Ext", Width: 12},
+		{Title: "Ext", Width: 20},
 	}
 	t := table.New(
 		table.WithColumns(cols),
@@ -198,42 +311,105 @@ func (m *model) rebuildTable(wantExt string) {
 		table.WithHeight(tableHeight),
 	)
 	t.SetCursor(cursor)
+
 	m.table = t
-	if len(exts) > 0 {
-		m.lastExt = exts[cursor]
+	m.rowsMeta = metas
+	m.realTotal = realTotal
+	if cursor >= 0 && cursor < len(metas) && metas[cursor].kind == rowExt {
+		m.lastExt = metas[cursor].ext
 	} else {
 		m.lastExt = ""
 	}
 }
 
-// toggleRow flips the checkbox mark on the row at the table's current
-// cursor position, in place, without rebuilding the table. Because the
-// table is not rebuilt and the cursor does not change, the viewport
-// offset is untouched and the list does not move.
 func (m *model) toggleRow() {
-	rows := m.table.Rows()
-	if len(rows) == 0 {
-		return
-	}
 	cur := m.table.Cursor()
-	if cur < 0 || cur >= len(rows) {
+	if cur < 0 || cur >= len(m.rowsMeta) {
 		return
 	}
-	row := rows[cur]
-	if len(row) < 2 {
+	meta := m.rowsMeta[cur]
+	if meta.kind == rowHeader {
+		m.toggleGroup(meta.group)
 		return
 	}
-	ext := row[1]
+	ext := meta.ext
 	m.selected[ext] = !m.selected[ext]
 	mark := "[ ]"
 	if m.selected[ext] {
 		mark = "[x]"
 	}
+	rows := m.table.Rows()
 	newRows := make([]table.Row, len(rows))
 	copy(newRows, rows)
 	newRows[cur] = table.Row{mark, ext}
 	m.table.SetRows(newRows)
 	m.lastExt = ext
+}
+
+func (m *model) toggleGroup(groupName string) {
+	list := groupExts(groupName, m.allExts)
+	if len(list) == 0 {
+		m.status = "No extensions in group " + groupName
+		return
+	}
+	total, checked := groupStatus(groupName, m.allExts, m.selected)
+	target := checked < total
+
+	for _, e := range list {
+		m.selected[e] = target
+	}
+
+	rows := m.table.Rows()
+	changed := false
+	newRows := make([]table.Row, len(rows))
+	copy(newRows, rows)
+	for i, row := range newRows {
+		if len(row) < 2 {
+			continue
+		}
+		meta := m.rowsMeta[i]
+		if meta.kind != rowExt {
+			continue
+		}
+		want := "[ ]"
+		if m.selected[meta.ext] {
+			want = "[x]"
+		}
+		if row[0] != want {
+			newRows[i] = table.Row{want, meta.ext}
+			changed = true
+		}
+	}
+	if changed {
+		m.table.SetRows(newRows)
+	}
+
+	verb := "checked"
+	if !target {
+		verb = "unchecked"
+	}
+	m.status = fmt.Sprintf("%s %d %s extensions", verb, len(list), groupName)
+}
+
+func (m *model) moveTableCursor(delta int) {
+	cur := m.table.Cursor()
+	total := len(m.table.Rows())
+	if total == 0 {
+		return
+	}
+	next := cur + delta
+	for next >= 0 && next < total {
+		if m.rowsMeta[next].kind == rowExt {
+			if delta > 0 {
+				m.table.MoveDown(next - cur)
+			} else {
+				m.table.MoveUp(cur - next)
+			}
+			m.lastExt = m.rowsMeta[next].ext
+			return
+		}
+		next += delta
+	}
 }
 
 type upEntry struct{}
@@ -270,6 +446,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.scanning {
 			return m, nil
 		}
+
+		// Group toggles work regardless of which pane has focus.
+		switch k {
+		case "1":
+			m.toggleGroup("prog")
+			return m, nil
+		case "2":
+			m.toggleGroup("data")
+			return m, nil
+		case "3":
+			m.toggleGroup("other")
+			return m, nil
+		}
+
 		if m.focus == focusLeft {
 			switch k {
 			case "up", "k":
@@ -308,13 +498,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			switch k {
 			case "up", "k":
-				m.table.MoveUp(1)
-				m.syncLastExt()
+				m.moveTableCursor(-1)
 			case "down", "j":
-				m.table.MoveDown(1)
-				m.syncLastExt()
+				m.moveTableCursor(1)
 			case " ":
-				// Toggle in place: no rebuild, no viewport scroll.
 				m.toggleRow()
 			case "s":
 				if len(m.selected) == 0 {
@@ -366,20 +553,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// syncLastExt updates m.lastExt to match whatever the table cursor is
-// currently on, so the next rebuild keeps the same extension focused.
-func (m *model) syncLastExt() {
-	row := m.table.SelectedRow()
-	if len(row) == 2 {
-		m.lastExt = row[1]
-	}
-}
-
-// progressBar renders a small vertical progress indicator for the
-// extension table, showing where the cursor sits within the full list.
 func (m model) progressBar(height int) string {
-	total := len(m.table.Rows())
-	cur := m.table.Cursor()
+	total := m.realTotal
 	if total == 0 {
 		lines := make([]string, height)
 		for i := range lines {
@@ -387,12 +562,19 @@ func (m model) progressBar(height int) string {
 		}
 		return strings.Join(lines, "\n")
 	}
+	cur := m.table.Cursor()
+	seen := 0
+	for i := 0; i < cur && i < len(m.rowsMeta); i++ {
+		if m.rowsMeta[i].kind == rowExt {
+			seen++
+		}
+	}
 	if height < 1 {
 		height = 1
 	}
 	pos := 0
 	if total > 1 {
-		pos = cur * (height - 1) / (total - 1)
+		pos = seen * (height - 1) / (total - 1)
 	}
 	lines := make([]string, height)
 	for i := 0; i < height; i++ {
@@ -405,6 +587,32 @@ func (m model) progressBar(height int) string {
 	return strings.Join(lines, "\n")
 }
 
+// renderQuickPicks builds the compact quick-pick legend. Just the key and
+// the group name — the grouped table below shows which extensions belong
+// to each group, so the extension lists here would be redundant.
+func (m model) renderQuickPicks() string {
+	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
+	headStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("248"))
+
+	var b strings.Builder
+	b.WriteString(headStyle.Render("QUICK PICKS"))
+	b.WriteString("\n")
+	b.WriteString(keyStyle.Render("[1]"))
+	b.WriteString(" ")
+	b.WriteString(nameStyle.Render("Programming"))
+	b.WriteString("\n")
+	b.WriteString(keyStyle.Render("[2]"))
+	b.WriteString(" ")
+	b.WriteString(nameStyle.Render("Data"))
+	b.WriteString("\n")
+	b.WriteString(keyStyle.Render("[3]"))
+	b.WriteString(" ")
+	b.WriteString(nameStyle.Render("Other"))
+	b.WriteString("\n")
+	return b.String()
+}
+
 func (m model) View() string {
 	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205")).Render("Project Scanner")
 	leftStyle := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(50).Height(16)
@@ -413,9 +621,6 @@ func (m model) View() string {
 	var left strings.Builder
 	left.WriteString("CWD: " + m.cwd + "\n\n")
 
-	// Render the visible window of entries using m.leftOffset. The window
-	// only scrolls when the cursor crosses a boundary (see syncLeftWindow),
-	// so moving up/down inside the window doesn't shift the list.
 	start := m.leftOffset
 	end := start + leftVisible
 	if end > len(m.entries) {
@@ -445,13 +650,27 @@ func (m model) View() string {
 		bar,
 	)
 
-	total := len(m.table.Rows())
+	total := m.realTotal
 	cur := m.table.Cursor()
+	seen := 0
+	for i := 0; i < cur && i < len(m.rowsMeta); i++ {
+		if m.rowsMeta[i].kind == rowExt {
+			seen++
+		}
+	}
 	pos := "0/0"
 	if total > 0 {
-		pos = fmt.Sprintf("%d/%d", cur+1, total)
+		pos = fmt.Sprintf("%d/%d", seen+1, total)
 	}
-	right := "Extensions  " + pos + "\n\n" + tableWithBar
+
+	quickPicks := m.renderQuickPicks()
+	divider := strings.Repeat("─", 32)
+
+	right := "Extensions  " + pos + "\n" +
+		divider + "\n" +
+		quickPicks +
+		divider + "\n" +
+		tableWithBar
 
 	l := leftStyle.Render(left.String())
 	r := rightStyle.Render(right)
