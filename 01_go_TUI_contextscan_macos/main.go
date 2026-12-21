@@ -16,8 +16,8 @@ import (
 
 const startDir = "/Users/edwinr/Documents/Projects/Prgraming_01/01_testrepos"
 
-const tableHeight = 12
-const leftVisible = 14
+const tableHeight = 14
+const leftVisible = 20
 
 var groupProgramming = []string{
 	".go", ".py", ".js", ".ts", ".jsx", ".tsx",
@@ -687,8 +687,8 @@ func (m model) renderQuickPicks() string {
 
 func (m model) View() string {
 	title := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205")).Render("Project Scanner")
-	leftStyle := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(50).Height(16)
-	rightStyle := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(34).Height(16)
+	leftStyle := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(50).Height(22)
+	rightStyle := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Width(34).Height(22)
 
 	var left strings.Builder
 	left.WriteString("CWD: " + m.cwd + "\n\n")
@@ -747,9 +747,9 @@ func (m model) View() string {
 	l := leftStyle.Render(left.String())
 	r := rightStyle.Render(right)
 	if m.focus == focusLeft {
-		l = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(50).Height(16).Render(left.String())
+		l = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(50).Height(22).Render(left.String())
 	} else {
-		r = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(34).Height(16).Render(right)
+		r = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(34).Height(22).Render(right)
 	}
 
 	var footer string
