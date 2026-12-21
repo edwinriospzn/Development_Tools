@@ -16,15 +16,9 @@ import (
 
 const startDir = "/Users/edwinr/Documents/Projects/Prgraming_01/01_testrepos"
 
-// Visible rows in the extension table.
 const tableHeight = 12
-
-// Visible rows in the directory pane.
 const leftVisible = 14
 
-// ---------- quick-pick groups ----------
-
-// Group 1: programming languages, configs, and settings files.
 var groupProgramming = []string{
 	".go", ".py", ".js", ".ts", ".jsx", ".tsx",
 	".java", ".c", ".h", ".cpp", ".hpp", ".rs",
@@ -35,14 +29,11 @@ var groupProgramming = []string{
 	".sql",
 }
 
-// Group 2: data files.
 var groupData = []string{
 	".csv", ".tsv", ".parquet", ".db", ".sqlite",
 	".log", ".dat", ".bin", ".xlsx", ".xls",
 	".txt", ".xml",
 }
-
-// ---------- row metadata ----------
 
 type rowKind int
 
@@ -57,7 +48,6 @@ type rowMeta struct {
 	group string
 }
 
-// ---------- messages ----------
 type scanFinishedMsg struct {
 	files map[string]string
 	err   error
@@ -65,7 +55,6 @@ type scanFinishedMsg struct {
 type blinkTickMsg struct{}
 type delayDoneMsg struct{}
 
-// ---------- model ----------
 type focus int
 
 const (
@@ -391,6 +380,12 @@ func (m *model) toggleGroup(groupName string) {
 	m.status = fmt.Sprintf("%s %d %s extensions", verb, len(list), groupName)
 }
 
+// moveTableCursor moves the cursor by ±1 while skipping header rows.
+// When moving up and landing on the first extension of a group, it
+// performs a two-step nudge (cursor → header → back to extension) so the
+// table's viewport is scrolled to show the header at the top. That way,
+// after scrolling far down, coming back up always brings the group header
+// into view.
 func (m *model) moveTableCursor(delta int) {
 	cur := m.table.Cursor()
 	total := len(m.table.Rows())
@@ -400,6 +395,17 @@ func (m *model) moveTableCursor(delta int) {
 	next := cur + delta
 	for next >= 0 && next < total {
 		if m.rowsMeta[next].kind == rowExt {
+			// Moving up and about to cross a header boundary:
+			// land on the extension above, but first nudge to the header
+			// so the viewport scrolls to show it.
+			if delta < 0 && next-1 >= 0 && m.rowsMeta[next-1].kind == rowHeader {
+				// Move cursor to header row.
+				m.table.MoveUp(cur - (next - 1))
+				// Move back to the extension row.
+				m.table.MoveDown(1)
+				m.lastExt = m.rowsMeta[next].ext
+				return
+			}
 			if delta > 0 {
 				m.table.MoveDown(next - cur)
 			} else {
@@ -447,7 +453,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// Group toggles work regardless of which pane has focus.
 		switch k {
 		case "1":
 			m.toggleGroup("prog")
@@ -587,9 +592,6 @@ func (m model) progressBar(height int) string {
 	return strings.Join(lines, "\n")
 }
 
-// renderQuickPicks builds the compact quick-pick legend. Just the key and
-// the group name — the grouped table below shows which extensions belong
-// to each group, so the extension lists here would be redundant.
 func (m model) renderQuickPicks() string {
 	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
 	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
@@ -706,7 +708,6 @@ func (m model) View() string {
 		footer + "\n"
 }
 
-// ---------- scan command ----------
 func scanCmd(root string, selected map[string]bool, outDir string) tea.Cmd {
 	return func() tea.Msg {
 		files := map[string]string{}
