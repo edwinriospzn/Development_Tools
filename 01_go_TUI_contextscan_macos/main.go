@@ -156,16 +156,12 @@ func (m *model) syncLeftWindow() {
 	}
 }
 
-// jumpLeftTop moves the left cursor to the first entry (..) and scrolls
-// the window to the top.
 func (m *model) jumpLeftTop() {
 	m.cursor = 0
 	m.leftOffset = 0
 	m.syncLeftWindow()
 }
 
-// jumpLeftBottom moves the left cursor to the last entry and scrolls the
-// window to the bottom.
 func (m *model) jumpLeftBottom() {
 	if len(m.entries) == 0 {
 		return
@@ -398,9 +394,6 @@ func (m *model) toggleGroup(groupName string) {
 	m.status = fmt.Sprintf("%s %d %s extensions", verb, len(list), groupName)
 }
 
-// moveTableCursor moves the cursor by ±1 while skipping header rows.
-// When moving up and landing on the first extension of a group, it does
-// a two-step nudge so the viewport scrolls to show the header above.
 func (m *model) moveTableCursor(delta int) {
 	cur := m.table.Cursor()
 	total := len(m.table.Rows())
@@ -428,9 +421,6 @@ func (m *model) moveTableCursor(delta int) {
 	}
 }
 
-// jumpTableTop moves the cursor to the first extension row (skipping the
-// group header) and nudges the viewport so the "Programming" header is
-// visible at the top.
 func (m *model) jumpTableTop() {
 	first := -1
 	for i, meta := range m.rowsMeta {
@@ -444,8 +434,6 @@ func (m *model) jumpTableTop() {
 	}
 	cur := m.table.Cursor()
 	if first-1 >= 0 && m.rowsMeta[first-1].kind == rowHeader {
-		// Land on the header first so the viewport scrolls to show it,
-		// then step back to the first extension.
 		m.table.MoveUp(cur - (first - 1))
 		m.table.MoveDown(1)
 	} else {
@@ -458,8 +446,6 @@ func (m *model) jumpTableTop() {
 	m.lastExt = m.rowsMeta[first].ext
 }
 
-// jumpTableBottom moves the cursor to the last extension row and scrolls
-// the viewport to show it.
 func (m *model) jumpTableBottom() {
 	last := -1
 	for i := len(m.rowsMeta) - 1; i >= 0; i-- {
@@ -694,7 +680,13 @@ func (m model) View() string {
 	left.WriteString("CWD: " + m.cwd + "\n\n")
 
 	start := m.leftOffset
-	end := start + leftVisible
+	windowSize := leftVisible
+	if start+windowSize < len(m.entries) {
+		// Reserve one line for the "..." indicator so the box height
+		// stays constant.
+		windowSize--
+	}
+	end := start + windowSize
 	if end > len(m.entries) {
 		end = len(m.entries)
 	}
@@ -713,6 +705,9 @@ func (m model) View() string {
 	if end < len(m.entries) {
 		left.WriteString("...\n")
 	}
+	// Trim the trailing newline so lipgloss doesn't count it as an
+	// extra (phantom) line when computing the box height.
+	leftContent := strings.TrimRight(left.String(), "\n")
 
 	bar := m.progressBar(tableHeight)
 	tableWithBar := lipgloss.JoinHorizontal(
@@ -743,13 +738,14 @@ func (m model) View() string {
 		quickPicks +
 		divider + "\n" +
 		tableWithBar
+	rightContent := strings.TrimRight(right, "\n")
 
-	l := leftStyle.Render(left.String())
-	r := rightStyle.Render(right)
+	l := leftStyle.Render(leftContent)
+	r := rightStyle.Render(rightContent)
 	if m.focus == focusLeft {
-		l = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(50).Height(22).Render(left.String())
+		l = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(50).Height(22).Render(leftContent)
 	} else {
-		r = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(34).Height(22).Render(right)
+		r = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).Width(34).Height(22).Render(rightContent)
 	}
 
 	var footer string
