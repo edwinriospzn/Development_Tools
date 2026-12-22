@@ -20,7 +20,7 @@ const tableHeight = 14
 const leftVisible = 20
 
 var groupProgramming = []string{
-	".go", ".py", ".js", ".ts", ".jsx", ".tsx",
+	".go", ".py", ".ipynb", ".js", ".ts", ".jsx", ".tsx",
 	".java", ".c", ".h", ".cpp", ".hpp", ".rs",
 	".rb", ".php", ".sh", ".bash", ".zsh",
 	".yaml", ".yml", ".toml", ".json",
